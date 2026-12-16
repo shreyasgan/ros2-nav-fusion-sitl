@@ -45,7 +45,7 @@ Ekf2D::Ekf2D(const EkfConfig& config) : cfg_(config) {
 }
 
 void Ekf2D::reset(const Pose2D& initial_pose, double initial_v, double initial_bias) {
-  x_ = {initial_pose.x, initial_pose.y, initial_pose.theta, initial_v, initial_bias};
+  x_ = {initial_pose.x, initial_pose.y, wrap_angle(initial_pose.theta), initial_v, initial_bias};
   P_ = {};
   P_[0][0] = 0.05;
   P_[1][1] = 0.05;
@@ -58,7 +58,8 @@ void Ekf2D::reset(const Pose2D& initial_pose, double initial_v, double initial_b
 }
 
 void Ekf2D::predict(double dt, double imu_yaw_rate) {
-  if (dt <= 0.0) {
+  if (!is_finite(dt) || !is_finite(imu_yaw_rate) || dt <= 0.0) {
+    ++stats_.rejected_invalid_samples;
     return;
   }
 
@@ -76,7 +77,7 @@ void Ekf2D::predict(double dt, double imu_yaw_rate) {
   // Midpoint kinematic propagation
   x_[0] += v * c * dt;
   x_[1] += v * s * dt;
-  x_[2] += omega * dt;
+  x_[2] = wrap_angle(x_[2] + omega * dt);
 
   // Jacobian F = d(f)/d(x)
   Mat5 F = identity5();
@@ -117,7 +118,7 @@ void Ekf2D::scalar_update(const Vec5& H, double innovation, double R) {
   for (size_t i = 0; i < kStateDim; ++i) {
     S += H[i] * PHt[i];
   }
-  if (S <= 1e-12) {
+  if (!is_finite(S) || S <= 1e-12) {
     return;
   }
 
@@ -126,6 +127,7 @@ void Ekf2D::scalar_update(const Vec5& H, double innovation, double R) {
     K[i] = PHt[i] / S;
     x_[i] += K[i] * innovation;
   }
+  x_[2] = wrap_angle(x_[2]);
 
   // Joseph-form covariance update: P = (I - K H) P (I - K H)^T + K R K^T
   Mat5 I_KH = identity5();
@@ -144,6 +146,11 @@ void Ekf2D::scalar_update(const Vec5& H, double innovation, double R) {
 }
 
 bool Ekf2D::update_odom(const OdomSample& odom) {
+  if (!is_finite(odom.v) || !is_finite(odom.omega)) {
+    ++stats_.rejected_invalid_samples;
+    return false;
+  }
+
   // Update linear velocity state v
   const Vec5 H_v = {0.0, 0.0, 0.0, 1.0, 0.0};
   scalar_update(H_v, odom.v - x_[3], cfg_.sigma_odom_v * cfg_.sigma_odom_v);
@@ -162,6 +169,16 @@ bool Ekf2D::update_odom(const OdomSample& odom) {
 }
 
 bool Ekf2D::update_lidar_landmark(const LidarLandmarkObs& obs, const Landmark& landmark) {
+  if (!is_finite(obs.range) || !is_finite(obs.bearing) || !is_finite(landmark.x) ||
+      !is_finite(landmark.y)) {
+    ++stats_.rejected_invalid_samples;
+    return false;
+  }
+  if (obs.range < cfg_.min_lidar_range || obs.range > cfg_.max_lidar_range) {
+    ++stats_.rejected_invalid_samples;
+    return false;
+  }
+
   const double dx = landmark.x - x_[0];
   const double dy = landmark.y - x_[1];
   const double q = dx * dx + dy * dy;
@@ -169,7 +186,7 @@ bool Ekf2D::update_lidar_landmark(const LidarLandmarkObs& obs, const Landmark& l
     return false;
   }
   const double r_pred = std::sqrt(q);
-  const double b_pred = std::atan2(dy, dx) - x_[2];
+  const double b_pred = wrap_angle(std::atan2(dy, dx) - x_[2]);
 
   // 2x5 measurement Jacobian
   std::array<Vec5, 2> H{};
@@ -177,7 +194,7 @@ bool Ekf2D::update_lidar_landmark(const LidarLandmarkObs& obs, const Landmark& l
   H[1] = {dy / q, -dx / q, -1.0, 0.0, 0.0};
 
   const double y0 = obs.range - r_pred;
-  const double y1 = obs.bearing - b_pred;
+  const double y1 = wrap_angle(obs.bearing - b_pred);
 
   // PHt (5x2)
   double PHt[kStateDim][2]{};
@@ -204,13 +221,17 @@ bool Ekf2D::update_lidar_landmark(const LidarLandmarkObs& obs, const Landmark& l
   }
 
   const double det = S00 * S11 - S01 * S01;
+  if (!is_finite(det) || det <= 1e-12) {
+    ++stats_.rejected_invalid_samples;
+    return false;
+  }
   const double invS00 = S11 / det;
   const double invS01 = -S01 / det;
   const double invS11 = S00 / det;
 
   // Mahalanobis distance squared
   const double d2 = y0 * (invS00 * y0 + invS01 * y1) + y1 * (invS01 * y0 + invS11 * y1);
-  if (d2 > cfg_.mahalanobis_gate_chi2) {
+  if (!is_finite(d2) || d2 > cfg_.mahalanobis_gate_chi2) {
     ++stats_.rejected_lidar_outliers;
     return false;
   }
@@ -222,6 +243,7 @@ bool Ekf2D::update_lidar_landmark(const LidarLandmarkObs& obs, const Landmark& l
     K[i][1] = PHt[i][0] * invS01 + PHt[i][1] * invS11;
     x_[i] += K[i][0] * y0 + K[i][1] * y1;
   }
+  x_[2] = wrap_angle(x_[2]);
 
   // Joseph-form covariance update
   Mat5 I_KH = identity5();

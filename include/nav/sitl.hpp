@@ -19,7 +19,7 @@ struct SitlScenario {
   std::string name = "nominal";
   uint64_t seed = 42;
   double dt = 0.02;         // 50 Hz
-  double max_time_s = 35.0;
+  double max_time_s = 45.0;
 
   Pose2D start_pose{1.0, 1.0, 0.0};
   Vec2 goal{10.5, 8.5};

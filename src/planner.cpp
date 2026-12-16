@@ -244,20 +244,31 @@ Twist2D PurePursuitController::compute_command(const Pose2D& pose,
 
   const Vec2 pos{pose.x, pose.y};
 
-  // Find closest waypoint index
-  size_t closest_idx = 0;
+  // Find closest point on any path segment
+  size_t best_seg = 0;
+  double best_t = 0.0;
   double best_dist = std::numeric_limits<double>::infinity();
-  for (size_t i = 0; i < path.size(); ++i) {
-    const double d = (path[i] - pos).norm();
+  for (size_t i = 0; i + 1 < path.size(); ++i) {
+    const Vec2 a = path[i];
+    const Vec2 b = path[i + 1];
+    const Vec2 ab = b - a;
+    const double len2 = ab.x * ab.x + ab.y * ab.y;
+    double t = 0.0;
+    if (len2 > 1e-9) {
+      t = std::clamp(((pos.x - a.x) * ab.x + (pos.y - a.y) * ab.y) / len2, 0.0, 1.0);
+    }
+    const Vec2 proj = a + ab * t;
+    const double d = (proj - pos).norm();
     if (d < best_dist) {
       best_dist = d;
-      closest_idx = i;
+      best_seg = i;
+      best_t = t;
     }
   }
 
-  // Walk forward along path segments to find lookahead target
-  Vec2 target = path.back();
-  for (size_t i = closest_idx; i + 1 < path.size(); ++i) {
+  // Walk forward from best_seg to find forward lookahead circle intersection
+  Vec2 target = path[std::min(best_seg + 1, path.size() - 1)];
+  for (size_t i = best_seg; i + 1 < path.size(); ++i) {
     const Vec2 a = path[i];
     const Vec2 b = path[i + 1];
     const Vec2 d = b - a;
@@ -271,13 +282,9 @@ Twist2D PurePursuitController::compute_command(const Pose2D& pose,
     if (disc >= 0.0) {
       const double sqrt_disc = std::sqrt(disc);
       const double t1 = (-B + sqrt_disc) / (2.0 * A);
-      const double t2 = (-B - sqrt_disc) / (2.0 * A);
-      if (t1 >= 0.0 && t1 <= 1.0) {
+      const double min_t = (i == best_seg) ? best_t : 0.0;
+      if (t1 >= min_t && t1 <= 1.0) {
         target = a + d * t1;
-        break;
-      }
-      if (t2 >= 0.0 && t2 <= 1.0) {
-        target = a + d * t2;
         break;
       }
     }

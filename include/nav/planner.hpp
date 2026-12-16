@@ -6,7 +6,7 @@
 namespace nav {
 
 struct AStarConfig {
-  double inflation_radius_m = 0.30;
+  double inflation_radius_m = 0.55;
   int8_t occupied_threshold = 50;
   bool allow_unknown = false;
   bool simplify_path = true;
@@ -36,7 +36,7 @@ class AStarPlanner {
 };
 
 struct PurePursuitConfig {
-  double lookahead_dist = 0.65;      // m
+  double lookahead_dist = 0.45;      // m
   double max_linear_vel = 1.0;       // m/s
   double min_linear_vel = 0.12;      // m/s
   double max_angular_vel = 1.6;      // rad/s
